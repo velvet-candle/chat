@@ -5,13 +5,13 @@ package convert
 
 import (
 	"top1logic/chat/internal/adapter/out/llm/openai/dto"
-	"top1logic/chat/internal/app/port"
+	"top1logic/chat/internal/agent"
 	"top1logic/chat/internal/domain"
 )
 
 // FromLLMRequest: providerModel là tên model thật (đã tra từ danh mục).
-func FromLLMRequest(r port.LLMRequest, providerModel string) dto.ChatRequest {
-	out := dto.ChatRequest{Model: providerModel, Stream: true}
+func FromLLMRequest(r agent.Request, providerModel string) dto.ChatRequest {
+	out := dto.ChatRequest{Model: providerModel, Stream: true, StreamOptions: &dto.StreamOptions{IncludeUsage: true}}
 	if r.System != "" {
 		out.Messages = append(out.Messages, dto.ChatMessage{Role: "system", Content: r.System})
 	}

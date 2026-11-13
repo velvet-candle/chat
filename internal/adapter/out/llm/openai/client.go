@@ -1,4 +1,4 @@
-// Package openai: adapter port.LLM cho endpoint OpenAI-compatible (FreeLLMAPI, OpenAI, Groq…).
+// Package openai: implement agent.LLM cho endpoint OpenAI-compatible (FreeLLMAPI, OpenAI, Groq…).
 package openai
 
 import (
@@ -9,20 +9,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"top1logic/chat/internal/adapter/out/llm/openai/convert"
 	"top1logic/chat/internal/adapter/out/llm/openai/dto"
-	"top1logic/chat/internal/app/port"
+	"top1logic/chat/internal/agent"
 )
 
 type Config struct {
 	BaseURL string // ví dụ http://localhost:13001/v1
 	APIKey  string
 	Timeout time.Duration // cả lượt stream
+	// Thử lại khi 429/502/503 (trước khi có chữ nào được stream). Chờ theo Retry-After,
+	// không có thì RetryWait × lần thử; quá MaxRetryWait thì bỏ cuộc luôn.
+	MaxRetries   int
+	RetryWait    time.Duration
+	MaxRetryWait time.Duration
 }
 
 // ModelResolver: model id (danh mục) → tên model của nhà cung cấp.
@@ -34,52 +41,92 @@ type Client struct {
 	http    *http.Client
 }
 
-var _ port.LLM = (*Client)(nil)
+var _ agent.LLM = (*Client)(nil)
 
 func New(cfg Config, resolve ModelResolver) *Client {
 	return &Client{cfg: cfg, resolve: resolve, http: &http.Client{Timeout: cfg.Timeout}}
 }
 
-func (c *Client) Complete(ctx context.Context, req port.LLMRequest, onText func(string) error) (port.LLMResponse, error) {
+func (c *Client) Complete(ctx context.Context, req agent.Request, onText func(string) error) (agent.Response, error) {
 	model, ok := c.resolve(req.Model)
 	if !ok {
-		return port.LLMResponse{}, fmt.Errorf("llm: unknown model %q", req.Model)
+		return agent.Response{}, fmt.Errorf("llm: unknown model %q", req.Model)
 	}
 	body, err := json.Marshal(convert.FromLLMRequest(req, model))
 	if err != nil {
-		return port.LLMResponse{}, err
+		return agent.Response{}, err
 	}
+	for attempt := 0; ; attempt++ {
+		resp, err := c.post(ctx, body)
+		if err != nil {
+			return agent.Response{}, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			defer resp.Body.Close()
+			return readStream(resp.Body, onText)
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		resp.Body.Close()
+		err = fmt.Errorf("llm: http %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		wait, retry := c.retryAfter(resp, attempt)
+		if !retry {
+			return agent.Response{}, err
+		}
+		slog.WarnContext(ctx, "llm: retrying", "status", resp.StatusCode, "wait", wait, "attempt", attempt+1)
+		select {
+		case <-ctx.Done():
+			return agent.Response{}, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (c *Client) post(ctx context.Context, body []byte) (*http.Response, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.cfg.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return port.LLMResponse{}, err
+		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	if c.cfg.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 	}
-
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return port.LLMResponse{}, fmt.Errorf("llm: %w", err)
+		return nil, fmt.Errorf("llm: %w", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return port.LLMResponse{}, fmt.Errorf("llm: http %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	return resp, nil
+}
+
+// retryAfter: có nên thử lại không và chờ bao lâu.
+func (c *Client) retryAfter(resp *http.Response, attempt int) (time.Duration, bool) {
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable:
+	default:
+		return 0, false
 	}
-	return readStream(resp.Body, onText)
+	if attempt >= c.cfg.MaxRetries {
+		return 0, false
+	}
+	wait := c.cfg.RetryWait * time.Duration(attempt+1)
+	if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
+		wait = time.Duration(secs) * time.Second
+	}
+	if c.cfg.MaxRetryWait > 0 && wait > c.cfg.MaxRetryWait {
+		return 0, false // chờ quá lâu, báo lỗi luôn cho người dùng
+	}
+	return wait, true
 }
 
 // readStream đọc các dòng "data: {...}" tới "data: [DONE]".
 // Tool call đến thành nhiều mảnh theo index: mảnh đầu có id + name, các mảnh sau nối thêm arguments.
-func readStream(r io.Reader, onText func(string) error) (port.LLMResponse, error) {
+func readStream(r io.Reader, onText func(string) error) (agent.Response, error) {
 	var (
-		out     port.LLMResponse
+		out     agent.Response
 		text    strings.Builder
 		calls   []dto.ToolCall
 		scanner = bufio.NewScanner(r)
@@ -101,6 +148,9 @@ func readStream(r io.Reader, onText func(string) error) (port.LLMResponse, error
 		}
 		if chunk.Error != nil {
 			return out, fmt.Errorf("llm: %s", chunk.Error.Message)
+		}
+		if chunk.Usage != nil {
+			out.Usage = agent.Usage{PromptTokens: chunk.Usage.PromptTokens, CompletionTokens: chunk.Usage.CompletionTokens}
 		}
 		for _, ch := range chunk.Choices {
 			if ch.Delta.Content != "" {
