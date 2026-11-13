@@ -45,7 +45,7 @@ func run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
 
 	// HTTP
-	httpSrv := httpserver.New(cfg.HTTP, httpin.NewRouter(a))
+	httpSrv := httpserver.New(cfg.HTTP, httpin.NewRouter(a, cfg.HTTP.CORSOrigins))
 	g.Go(func() error { return httpSrv.Run(ctx) })
 
 	return g.Wait()
