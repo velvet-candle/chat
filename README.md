@@ -21,9 +21,11 @@ Contract: `api/chat/openapi.yaml`. Kiến trúc chung: `../docs/architecture.md`
 | Event | Data | Khi nào |
 |---|---|---|
 | `conversation` | `{"id"}` | Đầu tiên; id mới nếu không gửi `conversation_id` |
+| `step` | `{"step"}` | Agent bắt đầu lần hỏi LLM thứ N |
 | `token` | `{"text"}` | Từng mảnh câu trả lời |
 | `tool_call` | `{"id","name","arguments"}` | Model gọi tool |
 | `tool_result` | `{"id","name","content","error"}` | Kết quả tool |
+| `usage` | `{"step","prompt_tokens","completion_tokens"}` | Token của bước N |
 | `done` | `{}` | Xong, đã lưu |
 | `error` | `{"error"}` | Lỗi sau khi đã bắt đầu stream |
 
@@ -32,42 +34,67 @@ Lỗi input (tin rỗng, model lạ, hội thoại không có) trả JSON 400/40
 ## Luồng một tin nhắn
 
 ```
-POST /v1/chat → handler/chat.go (SSE)
-  → command.SendMessage: kiểm model + tin → tạo/lấy hội thoại → lưu tin user
-    → agent.Run (tối đa AGENT_MAX_STEPS lần hỏi LLM):
-        port.LLM.Complete (stream chữ → event token)
-        có tool call? → registry chạy tool → event tool_call/tool_result → hỏi lại
-        lần cuối không gửi tool, buộc trả lời bằng chữ
+POST /v1/chat → handler/chat.go → sse.Writer
+  → app/command.SendMessage: kiểm model + tin → tạo/lấy hội thoại → lưu tin user
+    → agent.Run (harness, internal/agent):
+        mỗi bước: event step → LLM.Complete (stream → event token) → event usage
+        có tool call? → Registry chạy tool (timeout, giới hạn cỡ kết quả) → event tool_call/tool_result → bước tiếp
+        bước cuối không gửi tool, buộc trả lời bằng chữ; history cũ được cắt theo AGENT_MAX_HISTORY
     → lưu các tin agent sinh ra (assistant + tool) trong một transaction
 ```
 
-Tool lỗi không làm hỏng lượt: lỗi được gửi lại cho model dưới dạng `{"error": ...}` để nó tự sửa. LLM lỗi thì không lưu dở dang, chỉ giữ tin user.
+Tool lỗi không làm hỏng lượt: lỗi được gửi lại cho model dưới dạng `{"error": ...}` để nó tự sửa. LLM lỗi thì không lưu dở dang, chỉ giữ tin user. Adapter LLM thử lại khi nhà cung cấp báo 429/502/503 (chưa stream chữ nào).
 
 ## Cấu trúc
 
+Khác market (module nghiệp vụ thuần): chat tách riêng **harness** (`agent/`) và **khả năng** (`tools/`) ra khỏi use case.
+
 ```
-cmd/chat/main.go, wire.go   vòng đời + composition root (như market)
-config/models.yaml          danh mục model, nhúng vào binary
-web/index.html              UI tạm, nhúng vào binary
+cmd/chat/main.go, wire.go   vòng đời + composition root; LLM_PROVIDER chọn openai | fake
+config/models.yaml          danh mục model (+ embed.go)
+web/index.html              UI tạm (+ embed.go)
+evals/                      kiểm hành vi agent với LLM + market thật
+  cases/*.yaml              câu hỏi → tool phải gọi, tham số, ý phải có / không được có
+  eval_test.go              runner (build tag eval)
 internal/
-  domain/                   Conversation, Message (user/assistant/tool, ToolCall), luật tạo tin, tiêu đề
-  app/
-    command/send_message    lưu tin + chạy agent, tiến trình qua emit
-    query/                  ListConversations, GetConversation, ListModels
-    agent/                  vòng lặp, Registry tool, Event, prompts/system.md
-    agent/tools/            get_candles, list_series (chỉ dùng port.MarketData)
-    port/                   ConversationRepository/ReadModel, LLM, MarketData, ModelCatalog
-    view/                   struct phẳng phía đọc
+  domain/                   nghiệp vụ chat, không biết LLM: Conversation, Message, ToolCall
+  agent/                    HARNESS thuần Go, chỉ biết LLM + Tool, không biết HTTP/DB/market
+    llm.go                  interface LLM + type trung lập (Request, Response, ToolSpec, Usage)
+    tool.go                 interface Tool + Registry
+    loop.go                 Run: hỏi LLM → chạy tool → lặp
+    event.go                step, token, tool_call, tool_result, usage
+    context.go              dựng request: system prompt + cắt history
+    limits.go               max steps, timeout tool, cỡ kết quả tool, số tin history
+    prompts/                system.md + embed
+  tools/                    KHẢ NĂNG: get_candles, list_series (implement agent.Tool, chỉ dùng port của app)
+  app/                      USE CASE: nối domain + agent + tools
+    app.go                  App, Deps, New (dựng Registry từ tools/)
+    command/send_message.go
+    query/                  conversations.go, models.go
+    port/                   conversation_repo.go, market.go, model_catalog.go
+    view/
   adapter/
-    in/http/                router.go, handler/ (chat.go = SSE viết tay), convert/, middleware/, docs/
+    in/http/                router.go, handler/ (chat.go SSE…), sse/, convert/, middleware/, docs/
+    out/llm/openai/         implement agent.LLM (OpenAI-compatible: FreeLLMAPI…), dto/, convert/
+    out/llm/fake/           LLM theo kịch bản: test, dev không key; hết kịch bản thì gọi tool đầu rồi tóm tắt
+    out/market/             client sinh từ api/market + convert (anti-corruption)
     out/postgres/           migrations, queries, sqlc, convert/, repo + read model
-    out/llm/openai/         OpenAI-compatible: stream, ghép tool call từ nhiều mảnh; dto/, convert/
-    out/market/             bọc client sinh từ api/market, convert/ sang type của chat
-    out/catalog/            đọc models.yaml
+    out/catalog/            models.yaml → port.ModelCatalog
   platform/                 config (env), logging, database, httpserver
 ```
 
-`port/llm.go` dùng type trung lập (`LLMRequest`, `ToolSpec`, `domain.ToolCall`); thêm nhà cung cấp khác (Anthropic…) là thêm một adapter cạnh `llm/openai/`.
+Import: `adapter` → `app` → (`agent`, `tools`, `domain`); `tools` → `agent` + `app/port`; `agent` → `domain`. Thêm nhà cung cấp LLM (Anthropic…) là thêm `adapter/out/llm/<tên>/` implement `agent.LLM`. Thêm khả năng là thêm một file trong `tools/` rồi đăng ký ở `app.New`.
+
+## Evals
+
+```bash
+# cần market + LLM; chat/.env có LLM_API_KEY
+set -a; . ./.env; set +a
+LLM_BASE_URL=http://localhost:13001/v1 MARKET_URL=http://localhost:8081 go test -tags eval -v ./evals/
+EVAL_MODEL=gpt-oss EVAL_CASE=coverage …     # model khác / một case
+```
+
+Mỗi case in model, thời gian, số token, các tool đã gọi và câu trả lời. Gói free của FreeLLMAPI hay báo 429: runner nghỉ `EVAL_PAUSE` (5s) giữa các case và chịu chờ lâu hơn chat.
 
 ## Chạy
 
@@ -88,10 +115,15 @@ Trong compose, chat vào network `freellmapi_default` để gọi FreeLLMAPI (ch
 | `PORT` | `8080` | `.env.example` đặt 8082 |
 | `MARKET_URL` | (bắt buộc) | |
 | `MARKET_TIMEOUT` | `10s` | |
-| `LLM_BASE_URL` | (bắt buộc) | Endpoint OpenAI-compatible |
+| `LLM_PROVIDER` | `openai` | `fake`: không gọi mạng (dev, demo không key) |
+| `LLM_BASE_URL` | (bắt buộc khi openai) | Endpoint OpenAI-compatible |
 | `LLM_API_KEY` | | |
 | `LLM_TIMEOUT` | `120s` | Cả lượt stream |
-| `AGENT_MAX_STEPS` | `6` | |
+| `LLM_MAX_RETRIES` / `LLM_RETRY_WAIT` / `LLM_MAX_RETRY_WAIT` | `2` / `3s` / `20s` | Thử lại khi 429/502/503 |
+| `AGENT_MAX_STEPS` | `6` | Số lần hỏi LLM cho một tin |
+| `AGENT_TOOL_TIMEOUT` | `15s` | Mỗi lần chạy tool |
+| `AGENT_MAX_TOOL_RESULT_BYTES` | `32768` | Lớn hơn thì trả lỗi để model xin ít dữ liệu hơn |
+| `AGENT_MAX_HISTORY` | `40` | Số tin cũ gửi kèm |
 | `LOG_LEVEL`, `LOG_FORMAT` | `info`, `text` | |
 
 ## Test
@@ -100,4 +132,4 @@ Trong compose, chat vào network `freellmapi_default` để gọi FreeLLMAPI (ch
 go test ./...
 ```
 
-Có test cho domain, agent (LLM giả), tool, command (repo trong bộ nhớ), adapter OpenAI (server giả stream), và cả đường HTTP → SSE → command → agent → tool với port giả.
+Test thường không cần mạng: domain, harness (`llm/fake`), tool, command (repo trong bộ nhớ), adapter OpenAI (server giả: stream, ghép tool call, usage, retry), và cả đường HTTP → SSE → command → agent → tool. Evals (LLM thật) chạy riêng bằng `-tags eval`.
