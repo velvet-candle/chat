@@ -1,0 +1,17 @@
+# Chỉ dùng local. Build context là thư mục cha (top1logic/) để go.work thấy cả api/.
+FROM golang:1.22
+WORKDIR /src
+
+# Tải dependency trước để cache layer
+COPY go.work ./
+COPY api/go.* ./api/
+COPY market/go.* ./market/
+COPY chat/go.* ./chat/
+RUN cd chat && go mod download
+
+# Source được mount qua volume trong compose.yaml; COPY để image vẫn chạy được khi không mount
+COPY api/ ./api/
+COPY chat/ ./chat/
+
+EXPOSE 8080
+CMD ["go", "run", "./chat/cmd/chat"]
