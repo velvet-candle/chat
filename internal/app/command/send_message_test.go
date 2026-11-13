@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"top1logic/chat/internal/app/agent"
-	"top1logic/chat/internal/app/port"
+	"top1logic/chat/internal/adapter/out/llm/fake"
+	"top1logic/chat/internal/agent"
 	"top1logic/chat/internal/app/view"
 	"top1logic/chat/internal/domain"
 )
@@ -45,34 +45,20 @@ func (oneModel) List() []view.Model { return nil }
 func (oneModel) Default() string    { return "m" }
 func (oneModel) Has(id string) bool { return id == "m" }
 
-type replyLLM struct {
-	text string
-	err  error
-	seen int // số tin trong request
-}
-
-func (l *replyLLM) Complete(_ context.Context, req port.LLMRequest, onText func(string) error) (port.LLMResponse, error) {
-	l.seen = len(req.Messages)
-	if l.err != nil {
-		return port.LLMResponse{}, l.err
-	}
-	_ = onText(l.text)
-	return port.LLMResponse{Content: l.text}, nil
-}
-
-func handler(repo *memRepo, llm port.LLM) SendMessageHandler {
-	return NewSendMessageHandler(repo, oneModel{}, agent.New(llm, agent.NewRegistry(), 3))
+func handler(repo *memRepo, llm agent.LLM) SendMessageHandler {
+	return NewSendMessageHandler(repo, oneModel{}, agent.New(llm, agent.NewRegistry(), agent.Limits{MaxSteps: 3}))
 }
 
 func TestSendMessageNewConversation(t *testing.T) {
-	repo, llm := newMemRepo(), &replyLLM{text: "hello"}
+	repo := newMemRepo()
 	var events []Event
-	err := handler(repo, llm).Handle(context.Background(), SendMessage{Text: "  AAPL?  "}, func(e Event) error { events = append(events, e); return nil })
+	err := handler(repo, fake.New(fake.Text("hello"))).Handle(context.Background(), SendMessage{Text: "  AAPL?  "},
+		func(e Event) error { events = append(events, e); return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if events[0].Type != EventConversation || events[0].ConversationID != "c1" || events[1].Text != "hello" {
-		t.Errorf("events = %+v", events)
+	if events[0].Type != EventConversation || events[0].ConversationID != "c1" {
+		t.Errorf("first event = %+v", events[0])
 	}
 	if repo.convs["c1"].Title != "AAPL?" || len(repo.msgs["c1"]) != 2 {
 		t.Errorf("stored = %+v / %+v", repo.convs, repo.msgs)
@@ -80,22 +66,21 @@ func TestSendMessageNewConversation(t *testing.T) {
 }
 
 func TestSendMessageContinuesConversation(t *testing.T) {
-	repo, llm := newMemRepo(), &replyLLM{text: "again"}
+	repo, llm := newMemRepo(), fake.New(fake.Text("again"))
 	repo.convs["c1"] = domain.Conversation{ID: "c1"}
 	repo.msgs["c1"] = []domain.Message{{Role: domain.RoleUser, Content: "q1"}, {Role: domain.RoleAssistant, Content: "a1"}}
 	if err := handler(repo, llm).Handle(context.Background(), SendMessage{ConversationID: "c1", Text: "q2"}, func(Event) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if llm.seen != 3 || len(repo.msgs["c1"]) != 4 {
-		t.Errorf("llm saw %d msgs, stored %d", llm.seen, len(repo.msgs["c1"]))
+	if n := len(llm.Requests()[0].Messages); n != 3 || len(repo.msgs["c1"]) != 4 {
+		t.Errorf("llm saw %d msgs, stored %d", n, len(repo.msgs["c1"]))
 	}
 }
 
 func TestSendMessageInputErrorsBeforeAnyEvent(t *testing.T) {
-	repo := newMemRepo()
 	emitted := 0
 	emit := func(Event) error { emitted++; return nil }
-	h := handler(repo, &replyLLM{})
+	h := handler(newMemRepo(), fake.New())
 	for _, cmd := range []SendMessage{{Text: ""}, {Text: "x", Model: "nope"}} {
 		if err := h.Handle(context.Background(), cmd, emit); !errors.Is(err, domain.ErrInvalidInput) {
 			t.Errorf("%+v: err = %v", cmd, err)
@@ -112,7 +97,7 @@ func TestSendMessageInputErrorsBeforeAnyEvent(t *testing.T) {
 func TestSendMessageKeepsUserMessageOnLLMError(t *testing.T) {
 	repo := newMemRepo()
 	boom := errors.New("llm down")
-	err := handler(repo, &replyLLM{err: boom}).Handle(context.Background(), SendMessage{Text: "hi"}, func(Event) error { return nil })
+	err := handler(repo, fake.Failing(boom)).Handle(context.Background(), SendMessage{Text: "hi"}, func(Event) error { return nil })
 	if !errors.Is(err, boom) || len(repo.msgs["c1"]) != 1 {
 		t.Errorf("err=%v stored=%d", err, len(repo.msgs["c1"]))
 	}

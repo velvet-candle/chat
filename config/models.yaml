@@ -1,9 +1,20 @@
 # Danh mục model client được chọn ở /v1/models.
 #   id     tên client gửi lên (ổn định, không đổi theo nhà cung cấp)
 #   model  tên model gửi cho endpoint OpenAI-compatible (LLM_BASE_URL)
-# TODO(3c): điền tên model thật của FreeLLMAPI sau khi có LLM_API_KEY.
-default: auto
+#
+# Đã thử gọi tool qua FreeLLMAPI (2026-11-13): gemini-3.1-flash-lite ~1s, gpt-oss-120b ~1s,
+# gemini-3.7-flash ~45s, auto đúng nhưng hay chèn chữ thừa. gemini-2.5-flash 404, qwen3.8-flash 503.
+default: flash-lite
 models:
+  - id: flash-lite
+    label: Gemini 3.1 Flash Lite (nhanh)
+    model: gemini-3.1-flash-lite
+  - id: gpt-oss
+    label: GPT-OSS 120B
+    model: gpt-oss-120b
+  - id: flash
+    label: Gemini 3.7 Flash (chậm)
+    model: gemini-3.7-flash
   - id: auto
-    label: Auto (FreeLLMAPI chọn)
+    label: Auto (FreeLLMAPI tự chọn)
     model: auto

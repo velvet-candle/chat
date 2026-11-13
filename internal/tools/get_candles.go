@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"top1logic/chat/internal/agent"
 	"top1logic/chat/internal/app/port"
 )
 
@@ -14,8 +15,8 @@ type GetCandles struct{ market port.MarketData }
 
 func NewGetCandles(m port.MarketData) GetCandles { return GetCandles{market: m} }
 
-func (GetCandles) Spec() port.ToolSpec {
-	return port.ToolSpec{
+func (GetCandles) Spec() agent.ToolSpec {
+	return agent.ToolSpec{
 		Name:        "get_candles",
 		Description: "Daily OHLCV candles of a US stock, ascending by date. Use it for prices, moves and trends.",
 		Parameters: json.RawMessage(`{

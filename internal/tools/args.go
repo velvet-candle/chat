@@ -1,4 +1,4 @@
-// Package tools: các tool của agent. Mỗi tool một file, chỉ dùng port.
+// Package tools: khả năng của agent. Mỗi tool một file, implement agent.Tool, chỉ dùng port của app.
 package tools
 
 import (

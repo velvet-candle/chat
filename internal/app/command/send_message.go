@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"top1logic/chat/internal/app/agent"
+	"top1logic/chat/internal/agent"
 	"top1logic/chat/internal/app/port"
 	"top1logic/chat/internal/domain"
 )
@@ -66,7 +66,7 @@ func (h SendMessageHandler) Handle(ctx context.Context, cmd SendMessage, emit fu
 		return err
 	}
 
-	produced, err := h.agent.Run(ctx, model, append(history, userMsg), func(e agent.Event) error {
+	produced, err := h.agent.Run(ctx, model, history, []domain.Message{userMsg}, func(e agent.Event) error {
 		return emit(Event{Event: e})
 	})
 	if err != nil {

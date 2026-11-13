@@ -1,4 +1,4 @@
-// Package prompts: prompt nhúng vào binary.
+// Package prompts: system prompt của agent, nhúng vào binary.
 package prompts
 
 import (

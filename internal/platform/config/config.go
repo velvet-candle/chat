@@ -21,6 +21,9 @@ type DB struct {
 type HTTP struct {
 	Port            string        `env:"PORT" envDefault:"8080"`
 	ShutdownTimeout time.Duration `env:"HTTP_SHUTDOWN_TIMEOUT" envDefault:"10s"`
+	// Origin trình duyệt được gọi API (web React…). "*" = mọi origin. Không dùng cookie/credential,
+	// nên origin không khớp danh sách chỉ đơn giản là không thấy response, không có gì để lộ.
+	CORSOrigins []string `env:"CORS_ORIGINS" envSeparator:"," envDefault:"*"`
 }
 
 type Market struct {
@@ -29,13 +32,22 @@ type Market struct {
 }
 
 type LLM struct {
-	BaseURL string        `env:"LLM_BASE_URL,required,notEmpty"` // OpenAI-compatible, ví dụ FreeLLMAPI
-	APIKey  string        `env:"LLM_API_KEY"`
-	Timeout time.Duration `env:"LLM_TIMEOUT" envDefault:"120s"`
+	Provider string        `env:"LLM_PROVIDER" envDefault:"openai"` // openai | fake (không gọi mạng, để dev/test)
+	BaseURL  string        `env:"LLM_BASE_URL"`                     // OpenAI-compatible, ví dụ FreeLLMAPI; bắt buộc khi openai
+	APIKey   string        `env:"LLM_API_KEY"`
+	Timeout  time.Duration `env:"LLM_TIMEOUT" envDefault:"120s"`
+	// Thử lại khi nhà cung cấp báo 429/502/503 (gói free hay bị giới hạn tần suất)
+	MaxRetries   int           `env:"LLM_MAX_RETRIES" envDefault:"2"`
+	RetryWait    time.Duration `env:"LLM_RETRY_WAIT" envDefault:"3s"`
+	MaxRetryWait time.Duration `env:"LLM_MAX_RETRY_WAIT" envDefault:"20s"` // Retry-After dài hơn thì báo lỗi luôn
 }
 
+// Agent: giới hạn của harness (xem agent.Limits).
 type Agent struct {
-	MaxSteps int `env:"AGENT_MAX_STEPS" envDefault:"6"` // số lần hỏi LLM tối đa cho một tin nhắn
+	MaxSteps           int           `env:"AGENT_MAX_STEPS" envDefault:"6"` // số lần hỏi LLM tối đa cho một tin nhắn
+	ToolTimeout        time.Duration `env:"AGENT_TOOL_TIMEOUT" envDefault:"15s"`
+	MaxToolResultBytes int           `env:"AGENT_MAX_TOOL_RESULT_BYTES" envDefault:"32768"`
+	MaxHistoryMessages int           `env:"AGENT_MAX_HISTORY" envDefault:"40"`
 }
 
 // Chat: binary cmd/chat.

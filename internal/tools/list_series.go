@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"top1logic/chat/internal/agent"
 	"top1logic/chat/internal/app/port"
 )
 
@@ -11,8 +12,8 @@ type ListSeries struct{ market port.MarketData }
 
 func NewListSeries(m port.MarketData) ListSeries { return ListSeries{market: m} }
 
-func (ListSeries) Spec() port.ToolSpec {
-	return port.ToolSpec{
+func (ListSeries) Spec() agent.ToolSpec {
+	return agent.ToolSpec{
 		Name:        "list_series",
 		Description: "Which symbols have data, with first/last date and candle count. Use it to check coverage.",
 		Parameters: json.RawMessage(`{

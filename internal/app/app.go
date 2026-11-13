@@ -1,12 +1,12 @@
-// Package app: các use case của chat, tách ghi (command) và đọc (query).
+// Package app: use case của chat, nối domain + agent + tools. Tách ghi (command) và đọc (query).
 package app
 
 import (
-	"top1logic/chat/internal/app/agent"
-	"top1logic/chat/internal/app/agent/tools"
+	"top1logic/chat/internal/agent"
 	"top1logic/chat/internal/app/command"
 	"top1logic/chat/internal/app/port"
 	"top1logic/chat/internal/app/query"
+	"top1logic/chat/internal/tools"
 )
 
 type App struct {
@@ -24,16 +24,16 @@ type Queries struct {
 	ListModels        query.ListModelsHandler
 }
 
-// Deps: các port app cần. Composition root (cmd/chat/wire.go) truyền adapter vào.
+// Deps: port app cần + LLM cho agent. Composition root (cmd/chat/wire.go) truyền adapter vào.
 type Deps struct {
 	ConversationReadModel  port.ConversationReadModel
 	ConversationRepository port.ConversationRepository
 	ModelCatalog           port.ModelCatalog
-	LLM                    port.LLM
 	MarketData             port.MarketData
+	LLM                    agent.LLM
 
-	// cấu hình use case (không phải port)
-	AgentMaxSteps int
+	// cấu hình harness; trường bằng 0 lấy agent.DefaultLimits
+	AgentLimits agent.Limits
 }
 
 func New(d Deps) App {
@@ -41,7 +41,7 @@ func New(d Deps) App {
 		tools.NewGetCandles(d.MarketData),
 		tools.NewListSeries(d.MarketData),
 	)
-	ag := agent.New(d.LLM, registry, d.AgentMaxSteps)
+	ag := agent.New(d.LLM, registry, d.AgentLimits)
 
 	return App{
 		Commands: Commands{
