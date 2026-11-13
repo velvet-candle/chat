@@ -1,0 +1,5 @@
+name: coverage
+question: "Bạn đang có dữ liệu những mã nào?"
+expect:
+  tools: [list_series]
+  answer_contains_all: ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN"]

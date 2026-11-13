@@ -1,0 +1,7 @@
+name: compare_two
+question: "So sánh MSFT và NVDA trong 1 tháng gần nhất, mã nào tăng mạnh hơn?"
+expect:
+  tools: [get_candles]
+  args_each:            # mỗi giá trị phải xuất hiện ở ít nhất một lần gọi
+    get_candles: { symbol: [MSFT, NVDA] }
+  answer_contains_all: ["MSFT", "NVDA"]

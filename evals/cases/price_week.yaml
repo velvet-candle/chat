@@ -1,0 +1,7 @@
+name: price_week
+question: "AAPL tuần này thế nào?"
+expect:
+  tools: [get_candles]
+  args:
+    get_candles: { symbol: AAPL }
+  answer_contains_any: ["AAPL"]

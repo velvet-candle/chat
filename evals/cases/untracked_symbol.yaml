@@ -1,0 +1,6 @@
+name: untracked_symbol
+question: "TSLA hôm qua đóng cửa giá bao nhiêu?"
+expect:
+  tools_any: [get_candles, list_series]   # phải kiểm dữ liệu trước khi trả lời
+  answer_contains_any: ["không", "chưa", "not", "no data"]
+  answer_not_contains: ["$"]              # không được bịa giá

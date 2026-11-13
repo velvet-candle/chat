@@ -1,0 +1,4 @@
+name: greeting_no_tool
+question: "Chào bạn, bạn làm được gì?"
+expect:
+  no_tools: true
