@@ -2,6 +2,7 @@
 //
 //	router.go     engine + middleware + mount các nhóm route
 //	handler/      handler theo contract, mỗi resource một file; chat.go (SSE) viết tay
+//	sse/          ghi Server-Sent Events
 //	convert/      contract ↔ app
 //	middleware/   log request, lỗi parse tham số
 //	docs/         Swagger UI, /openapi.json
@@ -22,10 +23,10 @@ import (
 	"top1logic/chat/web"
 )
 
-func NewRouter(a app.App) *gin.Engine {
+func NewRouter(a app.App, corsOrigins []string) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery(), middleware.RequestLog())
+	r.Use(gin.Recovery(), middleware.RequestLog(), middleware.CORS(corsOrigins))
 
 	h := handler.New(a)
 	mountWeb(r)

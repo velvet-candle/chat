@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"top1logic/chat/internal/adapter/out/llm/fake"
 	"top1logic/chat/internal/app"
 	"top1logic/chat/internal/app/port"
 	"top1logic/chat/internal/app/view"
@@ -42,18 +43,6 @@ func (catalog) List() []view.Model { return []view.Model{{ID: "m", Label: "M", D
 func (catalog) Default() string    { return "m" }
 func (catalog) Has(id string) bool { return id == "m" }
 
-// toolThenAnswer: lượt 1 gọi get_candles, lượt 2 trả lời.
-type toolThenAnswer struct{ step int }
-
-func (l *toolThenAnswer) Complete(_ context.Context, _ port.LLMRequest, onText func(string) error) (port.LLMResponse, error) {
-	l.step++
-	if l.step == 1 {
-		return port.LLMResponse{ToolCalls: []domain.ToolCall{{ID: "c1", Name: "get_candles", Arguments: `{"symbol":"AAPL","limit":1}`}}}, nil
-	}
-	_ = onText("AAPL closed at 10.")
-	return port.LLMResponse{Content: "AAPL closed at 10."}, nil
-}
-
 type market struct{}
 
 func (market) GetCandles(context.Context, port.CandleQuery) ([]port.Candle, error) {
@@ -64,8 +53,12 @@ func (market) ListSeries(context.Context, []string) ([]port.Series, error) { ret
 func newTestRouter(store *memStore) http.Handler {
 	return NewRouter(app.New(app.Deps{
 		ConversationReadModel: store, ConversationRepository: store, ModelCatalog: catalog{},
-		LLM: &toolThenAnswer{}, MarketData: market{}, AgentMaxSteps: 4,
-	}))
+		MarketData: market{},
+		LLM: fake.New(
+			fake.Calls(domain.ToolCall{ID: "c1", Name: "get_candles", Arguments: `{"symbol":"AAPL","limit":1}`}),
+			fake.Text("AAPL closed at 10."),
+		),
+	}), []string{"*"})
 }
 
 func post(h http.Handler, body string) *httptest.ResponseRecorder {
@@ -88,7 +81,7 @@ func TestChatStreamsEvents(t *testing.T) {
 			order = append(order, ev)
 		}
 	}
-	if got := strings.Join(order, ","); got != "conversation,tool_call,tool_result,token,done" {
+	if got := strings.Join(order, ","); got != "conversation,step,usage,tool_call,tool_result,step,token,token,token,token,usage,done" {
 		t.Errorf("events = %s\n%s", got, rec.Body)
 	}
 	if !strings.Contains(rec.Body.String(), `"close":10`) {

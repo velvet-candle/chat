@@ -1,9 +1,7 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -11,6 +9,7 @@ import (
 
 	"top1logic/api/chat/oapigen/server"
 	"top1logic/chat/internal/adapter/in/http/convert"
+	"top1logic/chat/internal/adapter/in/http/sse"
 	"top1logic/chat/internal/app/command"
 	"top1logic/chat/internal/domain"
 )
@@ -26,44 +25,26 @@ func (h Handler) SendMessage(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	started := false
-	send := func(event string, data any) error {
-		if !started {
-			started = true
-			c.Header("Content-Type", "text/event-stream")
-			c.Header("Cache-Control", "no-cache")
-			c.Header("X-Accel-Buffering", "no") // tắt buffer nếu đứng sau nginx
-			c.Status(http.StatusOK)
-		}
-		b, err := json.Marshal(data)
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", event, b); err != nil {
-			return err
-		}
-		c.Writer.Flush()
-		return ctx.Err() // client ngắt thì dừng agent
-	}
+	stream := sse.New(ctx, c.Writer)
 
 	err := h.app.Commands.SendMessage.Handle(ctx, convert.ToSendMessageCommand(req), func(e command.Event) error {
-		return send(convert.FromEvent(e))
+		return stream.Send(convert.FromEvent(e))
 	})
 	switch {
 	case err == nil:
-		_ = send("done", map[string]any{})
-	case !started && errors.Is(err, domain.ErrInvalidInput):
+		_ = stream.Send("done", map[string]any{})
+	case !stream.Started() && errors.Is(err, domain.ErrInvalidInput):
 		c.JSON(http.StatusBadRequest, convert.Error(err.Error()))
-	case !started && errors.Is(err, domain.ErrNotFound):
+	case !stream.Started() && errors.Is(err, domain.ErrNotFound):
 		c.JSON(http.StatusNotFound, convert.Error("conversation not found"))
 	case ctx.Err() != nil:
 		slog.InfoContext(ctx, "chat: client disconnected")
 	default:
 		slog.ErrorContext(ctx, "chat", "err", err)
-		if !started {
+		if !stream.Started() {
 			c.JSON(http.StatusInternalServerError, convert.Error(convert.MsgInternal))
 			return
 		}
-		_ = send("error", convert.Error(err.Error()))
+		_ = stream.Send("error", convert.Error(err.Error()))
 	}
 }
