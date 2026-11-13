@@ -1,0 +1,9 @@
+# Danh mục model client được chọn ở /v1/models.
+#   id     tên client gửi lên (ổn định, không đổi theo nhà cung cấp)
+#   model  tên model gửi cho endpoint OpenAI-compatible (LLM_BASE_URL)
+# TODO(3c): điền tên model thật của FreeLLMAPI sau khi có LLM_API_KEY.
+default: auto
+models:
+  - id: auto
+    label: Auto (FreeLLMAPI chọn)
+    model: auto

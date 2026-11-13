@@ -1,20 +1,52 @@
-// Placeholder: chỉ có /health để compose chạy được. Thay bằng Gin khi bắt đầu bước 1.
+// chat: chatbot trên dữ liệu thị trường.
+//
+//	main.go  vòng đời: config → logging → wireApp → dựng và chạy các server → tắt êm
+//	wire.go  composition root: adapter out → app.New(Deps)
 package main
 
 import (
-	"log"
-	"net/http"
+	"context"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"golang.org/x/sync/errgroup"
+
+	httpin "top1logic/chat/internal/adapter/in/http"
+	"top1logic/chat/internal/platform/config"
+	"top1logic/chat/internal/platform/httpserver"
+	"top1logic/chat/internal/platform/logging"
 )
 
 func main() {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		slog.Error("chat exited", "err", err)
+		os.Exit(1)
 	}
-	http.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte("ok\n"))
-	})
-	log.Printf("chat listening on :%s", port)
-	log.Fatal(http.ListenAndServe(":"+port, nil))
+}
+
+func run(ctx context.Context) error {
+	cfg, err := config.Load[config.Chat]()
+	if err != nil {
+		return err
+	}
+	logging.Setup(cfg.Log)
+
+	a, cleanup, err := wireApp(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	// Adapter vào: mỗi server dùng chung App, tự có Run(ctx).
+	g, ctx := errgroup.WithContext(ctx)
+
+	// HTTP
+	httpSrv := httpserver.New(cfg.HTTP, httpin.NewRouter(a))
+	g.Go(func() error { return httpSrv.Run(ctx) })
+
+	return g.Wait()
 }
